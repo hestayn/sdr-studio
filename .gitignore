@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+ayarlar.json
+kayitlar/
+*.cu8
+*.wav
+*.png
+venv/
+.venv/

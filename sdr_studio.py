@@ -78,6 +78,7 @@ class SdrWorker(QtCore.QThread):
         self.tvdec: Optional[TvDecoder] = None
         self.dec = None
         self._dec_sel = ""      # son seçilen "decoder" komutunun değeri ("AUTO" dahil)
+        self.noise_floor: Optional[float] = None   # otomatik squelch için izlenen gürültü tabanı (dBFS)
 
     # GUI iş parçacığından çağrılır
     def post(self, name: str, value=None):
@@ -264,7 +265,17 @@ class SdrWorker(QtCore.QThread):
                 if self.demod is None:
                     self.demod = Demodulator(sr)
                 self.demod.configure(d["mode"], d["bw"])
-                audio, lvl, gate = self.demod.process(iq, off, d["squelch"], 1.0)
+                if d.get("auto_squelch"):
+                    sq = (self.noise_floor if self.noise_floor is not None else -119.0) + 8.0
+                else:
+                    sq = d["squelch"]
+                audio, lvl, gate = self.demod.process(iq, off, sq, 1.0)
+                # gürültü tabanını izle: ani düşüşlere hemen uy (sinyal bitince asılı kalmasın),
+                # yükselişlere biraz daha yavaş (kısa bir tepe tabanı tek seferde şişirmesin)
+                if self.noise_floor is None or lvl < self.noise_floor:
+                    self.noise_floor = lvl
+                else:
+                    self.noise_floor += (lvl - self.noise_floor) * 0.01
                 if len(audio) and self.dec is not None:
                     try:
                         txt = self.dec.feed(audio)
@@ -856,6 +867,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sl_sq.valueChanged.connect(self._demod_changed)
         self.lbl_sq = QtWidgets.QLabel()
         f.addRow(self.lbl_sq, self.sl_sq)
+        self.chk_autosq = QtWidgets.QCheckBox("Otomatik squelch (gürültü tabanını izler, sinyal yokken sessiz)")
+        self.chk_autosq.toggled.connect(self._autosq_toggled)
+        f.addRow(self.chk_autosq)
         self.sl_vol = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self.sl_vol.setRange(0, 100)
         self.sl_vol.setValue(60)
@@ -1496,15 +1510,22 @@ class MainWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------ #
     def _demod_cfg(self) -> dict:
         sq = self.sl_sq.value()
-        self.lbl_sq.setText("Squelch: kapalı" if sq <= -119 else f"Squelch: {sq} dB")
+        auto = self.chk_autosq.isChecked()
+        self.lbl_sq.setText("Squelch: otomatik" if auto else
+                             ("Squelch: kapalı" if sq <= -119 else f"Squelch: {sq} dB"))
         return dict(enabled=self.chk_listen.isChecked() and not self.sweep_mode,
                     play=self.chk_play.isChecked(),
                     mode=self.cb_mode.currentText(), bw=self.sp_bw.value(),
-                    vfo=self.sp_vfo.value() * 1e6, squelch=float(sq), volume=self.sl_vol.value() / 100.0)
+                    vfo=self.sp_vfo.value() * 1e6, squelch=float(sq), auto_squelch=auto,
+                    volume=self.sl_vol.value() / 100.0)
 
     def _demod_changed(self, *_):
         self._post("demod", self._demod_cfg())
         self._update_vfo_marker()
+
+    def _autosq_toggled(self, on: bool):
+        self.sl_sq.setEnabled(not on)
+        self._demod_changed()
 
     def _listen_toggled(self, on: bool):
         # Süpürme modunda ses olmaz: dinlemeyi açınca VFO'ya ortalanmış canlı moda geç

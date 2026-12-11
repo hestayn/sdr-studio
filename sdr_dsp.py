@@ -364,6 +364,10 @@ class Demodulator:
             self.de_zi = np.zeros(1)
         if mode == "NFM":
             self.nfm_bp = FftFilter(sps.firwin(257, [300, 3400], pass_zero=False, fs=AUDIO_RATE).astype(np.float32))
+        if mode == "AM":
+            # sinyal yokken zarfın tüm kanal genişliğindeki çiğ gürültüsü yerine
+            # ses bandına (hışırtıyı önemli ölçüde azaltır, konuşma/anons hâlâ anlaşılır)
+            self.am_bp = FftFilter(sps.firwin(257, [300, 3400], pass_zero=False, fs=AUDIO_RATE).astype(np.float32))
         if mode in ("WFM", "NFM"):
             self.hp_zi = np.zeros(1)
         self.agc_gain = 20.0
@@ -441,7 +445,8 @@ class Demodulator:
         new_dc = 0.95 * self.am_dc + 0.05 * float(mag.mean()) if self.am_dc > 0 else float(mag.mean())
         dc = np.linspace(self.am_dc if self.am_dc > 0 else new_dc, new_dc, len(mag), dtype=np.float32)
         self.am_dc = new_dc
-        return (mag - dc) / (dc + 1e-6) * 0.7
+        a = (mag - dc) / (dc + 1e-6) * 0.7
+        return self.am_bp.process(a.astype(np.float32, copy=False))
 
     def _cw(self, y):
         # SSB'nin AGC'si (anlık RMS'yi hedefler) CW'nin açık/kapalı anahtarlamasıyla uyuşmaz:
